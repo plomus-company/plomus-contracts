@@ -57,6 +57,18 @@ for (const ep of endpoints) {
 const fieldValueTypes = new Set(["string", "number", "object", "boolean", "enum"]);
 const fields = requireArray("sync-event", syncEvent.fields, "fields");
 assertUnique("sync-event", "field", fields.map((f) => f.field));
+if (syncEvent.protocolVersion !== base.protocolVersion) {
+  fail("sync-event", "protocolVersion must match the protocol base.");
+}
+const wireVersion = fields.find((f) => f.field === "schema_version");
+if (!wireVersion) {
+  fail("sync-event:schema_version", "schema_version must be declared.");
+} else {
+  if (wireVersion.type !== "string") fail("sync-event:schema_version", "type must be string.");
+  if (wireVersion.default !== base.protocolVersion) {
+    fail("sync-event:schema_version", "default must match the protocol base version.");
+  }
+}
 for (const f of fields) {
   const scope = `sync-event:${f.field ?? "(missing)"}`;
   requireString(scope, f.field, "field");

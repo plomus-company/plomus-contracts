@@ -1,5 +1,7 @@
 import { readContract, readDoc } from "./group.mjs";
-import { diff, readJson, unique } from "./read-json.mjs";
+import { commerceBaseSchema, commerceSchemas } from "./commerce-schemas.mjs";
+import { diff, unique } from "./read-json.mjs";
+import { compileSchema, schemaErrors } from "./schema-validation.mjs";
 import { BUSINESS_UNITS, placementErrors } from "./taxonomy.mjs";
 
 const failures = [];
@@ -8,36 +10,34 @@ function fail(scope, message) {
   failures.push({ scope, message });
 }
 
-function requireArray(scope, value, field) {
-  if (!Array.isArray(value)) {
-    fail(scope, `${field} must be an array.`);
-    return [];
-  }
-  return value;
-}
-
-function requireString(scope, value, field) {
-  if (typeof value !== "string" || value.trim() === "") {
-    fail(scope, `${field} must be a non-empty string.`);
-    return "";
-  }
-  return value;
-}
-
 function assertUnique(scope, field, values) {
   if (!unique(values)) fail(scope, `${field} has duplicate values.`);
 }
 
-function assertPattern(scope, field, value, pattern, label) {
-  if (typeof value === "string" && !pattern.test(value)) {
-    fail(scope, `${field} must use ${label}: ${value}`);
-  }
+function exitIfFailed() {
+  if (!failures.length) return;
+  console.error("contract validation failed");
+  for (const failure of failures) console.error(`- [${failure.scope}] ${failure.message}`);
+  process.exit(1);
 }
 
 const base = readDoc("commerce-base");
 const presets = readContract("commerce-presets", "presets");
 const reviewRules = readContract("commerce-review-rules", "reviewRules");
 const workflows = readContract("commerce-workflows", "workflows");
+
+for (const message of schemaErrors(compileSchema(commerceBaseSchema), base)) fail("base", message);
+exitIfFailed();
+const schemas = commerceSchemas(base.core);
+for (const [kind, id, entries] of [
+  ["preset", "presetId", presets], ["review-rule", "ruleId", reviewRules], ["workflow", "workflowId", workflows],
+]) {
+  const validate = compileSchema(schemas[kind]);
+  for (const item of entries) {
+    for (const message of schemaErrors(validate, item)) fail(`${kind}:${item[id] ?? "(missing)"}`, message);
+  }
+}
+exitIfFailed();
 
 // Folder-placement: every rule/workflow lives in the <businessUnit>.json file
 // it declares, and that unit is canonical. See docs/CONTRACT-TAXONOMY.md.
@@ -67,81 +67,18 @@ assertUnique("base", "systemFolders", base.systemFolders ?? []);
 assertUnique("base", "documentTypes", base.documentTypes ?? []);
 assertUnique("base", "watchFolders", base.watchFolders ?? []);
 
-for (const required of [
-  "schemaVersion",
-  "systemFolders",
-  "documentTypes",
-  "approvalRequired",
-  "autoApplyAllowed",
-  "watchFolders",
-  "core",
-]) {
-  if (!(required in base)) fail("base", `Missing ${required}.`);
-}
-requireString("base", base.schemaVersion, "schemaVersion");
-
-for (const rule of reviewRules) {
-  const scope = `review-rule:${rule.ruleId ?? "(missing)"}`;
-  requireString(scope, rule.ruleId, "ruleId");
-  assertPattern(scope, "ruleId", rule.ruleId, /^[A-Z][A-Z0-9_]*$/, "upper snake case");
-  requireString(scope, rule.domain, "domain");
-  requireString(scope, rule.status, "status");
-  requireString(scope, rule.description, "description");
-  if (!["ACTIVE", "EXPERIMENTAL", "DEPRECATED", "REMOVED"].includes(rule.status)) {
-    fail(scope, `Unknown status: ${rule.status}`);
-  }
-  if (!["LOW", "MEDIUM", "HIGH"].includes(rule.severity)) {
-    fail(scope, `Unknown severity: ${rule.severity}`);
-  }
-}
-
-const executionClasses = new Set([
-  "READ_ONLY",
-  "LOCAL_WRITE",
-  "LOCAL_APPLY",
-  "REMOTE_SYNC",
-  "EXTERNAL_TOKEN",
-]);
-const riskLevels = new Set(["LOW", "MEDIUM", "HIGH"]);
-const externalAccess = new Set(["NONE", "NETWORK", "TOKEN"]);
-
 for (const workflow of workflows) {
-  const scope = `workflow:${workflow.workflowId ?? "(missing)"}`;
-  requireString(scope, workflow.workflowId, "workflowId");
-  assertPattern(scope, "workflowId", workflow.workflowId, /^[a-z][a-z0-9-]*$/, "lower kebab case");
-  requireString(scope, workflow.label, "label");
-  requireString(scope, workflow.reviewScope, "reviewScope");
-  requireString(scope, workflow.reviewType, "reviewType");
+  const scope = `workflow:${workflow.workflowId}`;
 
-  const enabledRuleIds = requireArray(scope, workflow.enabledRuleIds ?? [], "enabledRuleIds");
-  const missingRules = diff(enabledRuleIds, reviewRuleIds);
+  const missingRules = diff(workflow.enabledRuleIds ?? [], reviewRuleIds);
   if (missingRules.length) fail(scope, `Unknown enabledRuleIds: ${missingRules.join(", ")}`);
 
-  const targetFolders = requireArray(scope, workflow.targetFolders ?? [], "targetFolders");
-  const missingFolders = diff(targetFolders, folderIds);
+  const missingFolders = diff(workflow.targetFolders ?? [], folderIds);
   if (missingFolders.length) fail(scope, `Unknown targetFolders: ${missingFolders.join(", ")}`);
-
-  const safety = workflow.safety ?? {};
-  if (!executionClasses.has(safety.executionClass)) {
-    fail(scope, `Unknown executionClass: ${safety.executionClass}`);
-  }
-  if (!riskLevels.has(safety.riskLevel)) {
-    fail(scope, `Unknown riskLevel: ${safety.riskLevel}`);
-  }
-  if (!externalAccess.has(safety.externalAccess)) {
-    fail(scope, `Unknown externalAccess: ${safety.externalAccess}`);
-  }
-  if (!Array.isArray(safety.sideEffects) || safety.sideEffects.length === 0) {
-    fail(scope, "safety.sideEffects must not be empty.");
-  }
 }
 
 for (const preset of presets) {
-  const scope = `preset:${preset.presetId ?? "(missing)"}`;
-  requireString(scope, preset.presetId, "presetId");
-  assertPattern(scope, "presetId", preset.presetId, /^[A-Z][A-Z0-9_]*$/, "upper snake case");
-  requireString(scope, preset.label, "label");
-  requireString(scope, preset.description, "description");
+  const scope = `preset:${preset.presetId}`;
 
   for (const field of [
     "commerceTypes",
@@ -156,8 +93,7 @@ for (const preset of presets) {
     "requireApprovalFor",
     "autoApplyAllowed",
   ]) {
-    const values = requireArray(scope, preset[field], field);
-    assertUnique(scope, field, values);
+    assertUnique(scope, field, preset[field]);
   }
 
   const missingRules = diff(preset.enabledRules ?? [], reviewRuleIds);
@@ -236,12 +172,5 @@ if (staleBaseWorkflowIds.length) {
   fail("base", `core.hermesWorkflows has no workflow entry: ${staleBaseWorkflowIds.join(", ")}`);
 }
 
-if (failures.length) {
-  console.error("contract validation failed");
-  for (const failure of failures) {
-    console.error(`- [${failure.scope}] ${failure.message}`);
-  }
-  process.exit(1);
-}
-
+exitIfFailed();
 console.log("contract validation passed");

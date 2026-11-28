@@ -1,6 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { repoRoot, writeJson } from "./read-json.mjs";
+import { readDirectory, writeJson } from "./read-json.mjs";
 
 // Top-level manifest of the contract registry, organised by contract type. Each
 // type ships one dist bundle assembled from one or more source domains; the
@@ -23,15 +21,10 @@ const TYPES = [
 ];
 
 // Every role lives under contracts/<role>/.
-const folders = (type) => {
-  const root = path.join(repoRoot, "contracts", type);
-  if (!fs.existsSync(root)) return [];
-  return fs
-    .readdirSync(root, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => `contracts/${type}/${e.name}/`)
-    .sort();
-};
+const folders = (type) => readDirectory(`contracts/${type}`)
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => `contracts/${type}/${entry.name}/`)
+  .sort();
 
 const types = TYPES.map((t) => ({
   type: t.type,

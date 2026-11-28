@@ -2,8 +2,9 @@ import { writeDoc, writeGroup } from "../scripts/group.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const sourceRoot =
   process.env.PLOMUS_COMMERCE_AI_OS_PATH ??
   path.resolve(repoRoot, "../plomus-commerce-ai-os");
@@ -15,12 +16,6 @@ function tsxJson(code) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   return JSON.parse(output);
-}
-
-function writeJson(relativePath, value) {
-  const target = path.join(repoRoot, relativePath);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 const base = tsxJson(`

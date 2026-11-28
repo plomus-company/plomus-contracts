@@ -223,6 +223,34 @@ export function platformRegistry() {
   };
 }
 
+export function benchmarksRegistry() {
+  const base = readDoc("benchmarks-base");
+  return {
+    schemaVersion: "1.0.0",
+    name: "plomus-benchmarks",
+    type: "benchmarks",
+    generatedAt: new Date().toISOString(),
+    pricingAsOf: base.pricingAsOf ?? null,
+    enums: {
+      modelVendors: base.modelVendors ?? [],
+      metricCategories: base.metricCategories ?? [],
+      metricDirections: base.metricDirections ?? [],
+      units: base.units ?? [],
+      targetKinds: base.targetKinds ?? [],
+      targetDomains: base.targetDomains ?? [],
+      dataSources: base.dataSources ?? [],
+    },
+    seedModels: base.seedModels ?? [],
+    contracts: {
+      models: readContract("benchmarks-models", "models"),
+      metrics: readContract("benchmarks-metrics", "metrics"),
+      targets: readContract("benchmarks-targets", "targets"),
+      results: readContract("benchmarks-results", "results"),
+      rollups: readContract("benchmarks-rollups", "rollups"),
+    },
+  };
+}
+
 // ---- bundle wrapper ----
 
 export function bundle(type, members) {

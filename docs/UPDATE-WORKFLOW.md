@@ -25,6 +25,9 @@ pnpm run check:update
 `check:update`는 다음 항목을 확인합니다.
 
 - JSON canonical format
+- 계약 원본의 `schemaVersion` 범위(`^1.0.0`)와 목록·단일 문서 구조
+- `REMOVED` 상태인 규칙을 활성화한 preset·workflow 참조 검사
+- `examples/*.add.json` 변경 예제와 `experiments/runs/*.json` 기록의 스키마 검증
 - preset, workflow, review rule id 중복
 - preset이 참조하는 rule, workflow, folder, document type 존재 여부
 - workflow safety profile 존재 여부

@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import path from "node:path";
-import { repoRoot } from "./read-json.mjs";
+import { assertSupportedContractVersion } from "./contract-version.mjs";
+import { readDirectory, readJson, removeFile, writeJson } from "./read-json.mjs";
 
 // Business-unit splitting: large collections are stored as a folder of unit
 // files — contracts/<role>/<domain>-<contract>/<unit>.json (e.g.
@@ -49,83 +49,93 @@ export const TYPE_OF = {
 
 // All contract roles live under contracts/<role>/ to keep the repo root tidy.
 function folderFor(name) {
-  const [domain, ...rest] = name.split("-");
-  if (domain === "benchmarks") return path.join(repoRoot, "contracts", "benchmarks", rest.join("-"));
-  const type = TYPE_OF[name];
-  if (!type) throw new Error(`group.mjs: no contract-type mapping for "${name}" (add it to TYPE_OF)`);
-  return path.join(repoRoot, "contracts", type, name);
-}
-// Every contract is foldered, so there is no flat single file to prefer.
-const singleFor = () => null;
-
-// Read a collection's items, whether a single <name>.json file or a folder of
-// per-unit files. Returns the concatenated array under `key`.
-export function readContract(name, key) {
-  const single = singleFor(name);
-  if (single && fs.existsSync(single)) return JSON.parse(fs.readFileSync(single, "utf8"))[key] ?? [];
-  const folder = folderFor(name);
-  if (!fs.existsSync(folder)) return [];
-  return fs
-    .readdirSync(folder)
-    .filter((f) => f.endsWith(".json"))
-    .sort()
-    .flatMap((f) => JSON.parse(fs.readFileSync(path.join(folder, f), "utf8"))[key] ?? []);
-}
-
-// Like readContract, but preserves which file each item came from. Returns
-// [{ unit, items }] where unit is the file stem (the business unit / category
-// the file is named for). Used to enforce folder-placement invariants.
-export function readGroups(name, key) {
-  const folder = folderFor(name);
-  if (!fs.existsSync(folder)) return [];
-  return fs
-    .readdirSync(folder)
-    .filter((f) => f.endsWith(".json"))
-    .sort()
-    .map((f) => ({
-      unit: f.replace(/\.json$/, ""),
-      items: JSON.parse(fs.readFileSync(path.join(folder, f), "utf8"))[key] ?? [],
-    }));
+  if (/^benchmarks-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+    return path.join("contracts", "benchmarks", innerName(name));
+  }
+  if (!Object.hasOwn(TYPE_OF, name)) {
+    throw new Error(`group.mjs: no contract-type mapping for "${name}" (add it to TYPE_OF)`);
+  }
+  return path.join("contracts", TYPE_OF[name], name);
 }
 
 const innerName = (name) => name.split("-").slice(1).join("-");
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// Read a single-object (config) contract — either a flat <name>.json file or the
-// one file inside its contracts/<role>/<name>/ folder.
-export function readDoc(name) {
-  const single = singleFor(name);
-  if (single && fs.existsSync(single)) return JSON.parse(fs.readFileSync(single, "utf8"));
+function listJsonFiles(folder, { optional = false } = {}) {
+  return readDirectory(folder, { optional })
+    .filter((entry) => entry.name.endsWith(".json"))
+    .map((entry) => {
+      const file = path.join(folder, entry.name);
+      if (entry.isSymbolicLink()) throw new Error(`${file}: symbolic links are not allowed in repository paths.`);
+      if (!entry.isFile()) throw new Error(`${file}: expected a regular repository file.`);
+      return entry.name;
+    })
+    .sort();
+}
+
+function readContractFile(file) {
+  const doc = readJson(file);
+  if (!isObject(doc)) throw new TypeError(`${file}: expected a contract object.`);
+  assertSupportedContractVersion(doc, file);
+  return doc;
+}
+
+// Preserve the file stem (business unit or category) for placement checks.
+export function readGroups(name, key) {
   const folder = folderFor(name);
-  const file = fs.readdirSync(folder).find((f) => f.endsWith(".json"));
-  return JSON.parse(fs.readFileSync(path.join(folder, file), "utf8"));
+  const files = listJsonFiles(folder);
+  if (files.length === 0) throw new Error(`${folder}: expected at least one contract JSON file.`);
+  return files.map((name) => {
+    const file = path.join(folder, name);
+    const doc = readContractFile(file);
+    if (!Object.hasOwn(doc, key) || !Array.isArray(doc[key])) {
+      throw new TypeError(`${file}: ${key} must be an array.`);
+    }
+    const items = doc[key];
+    const invalidIndex = items.findIndex((item) => !isObject(item));
+    if (invalidIndex !== -1) throw new TypeError(`${file}: ${key}[${invalidIndex}] must be an object.`);
+    return { unit: name.slice(0, -".json".length), items };
+  });
+}
+
+export function readContract(name, key) {
+  return readGroups(name, key).flatMap(({ items }) => items);
+}
+
+// A single-object contract has one JSON file in its folder.
+export function readDoc(name) {
+  const folder = folderFor(name);
+  const files = listJsonFiles(folder);
+  if (files.length !== 1) throw new Error(`${folder}: expected exactly one contract JSON file, found ${files.length}.`);
+  return readContractFile(path.join(folder, files[0]));
 }
 
 // Write a single-object contract as the one file inside contracts/<role>/<name>/.
 export function writeDoc(name, obj) {
   const dir = folderFor(name);
-  fs.mkdirSync(dir, { recursive: true });
+  const files = listJsonFiles(dir, { optional: true });
   const inner = `${innerName(name)}.json`;
-  for (const f of fs.readdirSync(dir)) {
-    if (f.endsWith(".json") && f !== inner) fs.rmSync(path.join(dir, f));
+  writeJson(path.join(dir, inner), obj);
+  for (const file of files) {
+    if (file !== inner) removeFile(path.join(dir, file));
   }
-  fs.writeFileSync(path.join(dir, inner), `${JSON.stringify(obj, null, 2)}\n`);
 }
 
 // Write a collection split by business unit into its folder, pruning stale files.
 export function writeGroup(name, key, items, unitOf) {
   const dir = folderFor(name);
-  fs.mkdirSync(dir, { recursive: true });
-  const groups = {};
+  const files = listJsonFiles(dir, { optional: true });
+  const groups = Object.create(null);
   for (const item of items) {
     const unit = safeUnit(unitOf(item)) || "general";
     (groups[unit] ??= []).push(item);
   }
   const keep = new Set(Object.keys(groups).map((u) => `${u}.json`));
-  for (const f of fs.readdirSync(dir)) {
-    if (f.endsWith(".json") && !keep.has(f)) fs.rmSync(path.join(dir, f));
-  }
   for (const [unit, group] of Object.entries(groups)) {
-    fs.writeFileSync(path.join(dir, `${unit}.json`), `${JSON.stringify({ schemaVersion: "1.0.0", [key]: group }, null, 2)}\n`);
+    writeJson(path.join(dir, `${unit}.json`), { schemaVersion: "1.0.0", [key]: group });
+  }
+  for (const file of files) {
+    if (!keep.has(file)) removeFile(path.join(dir, file));
   }
   return Object.keys(groups).length;
 }

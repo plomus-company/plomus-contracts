@@ -35,8 +35,7 @@ export function runNodeScript(relativePath, { env = {}, registryRoot, args = [] 
   });
 }
 
-// All contract roles live under contracts/<role>/. Mirrors scripts/group.mjs.
-const SOURCE_ROOTS = ["contracts"];
+const SOURCE_PATHS = ["contracts", "docs", "README.md"];
 
 // Resolve a contract's folder inside a fixture, mirroring scripts/group.mjs.
 function fixtureFolderFor(fixtureRoot, name) {
@@ -47,9 +46,8 @@ function fixtureFolderFor(fixtureRoot, name) {
 
 export function createContractsFixture(t) {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "plomus-contracts-test-"));
-  for (const dir of SOURCE_ROOTS) {
-    const src = path.join(repoRoot, dir);
-    if (fs.existsSync(src)) fs.cpSync(src, path.join(fixtureRoot, dir), { recursive: true });
+  for (const source of SOURCE_PATHS) {
+    fs.cpSync(path.join(repoRoot, source), path.join(fixtureRoot, source), { recursive: true });
   }
   fs.mkdirSync(path.join(fixtureRoot, "dist"), { recursive: true });
 

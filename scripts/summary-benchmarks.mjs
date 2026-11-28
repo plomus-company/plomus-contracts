@@ -1,7 +1,5 @@
 import { readContract } from "./group.mjs";
-import fs from "node:fs";
-import path from "node:path";
-import { readJson, repoRoot } from "./read-json.mjs";
+import { readText, writeText } from "./read-json.mjs";
 
 // Generates a human-readable benchmark report from the benchmarks contract.
 // Writes the committed docs/BENCHMARK-RESULTS.md and the CI artifact
@@ -193,21 +191,20 @@ if (ir.length) {
 }
 
 const markdown = `${lines.join("\n")}\n`;
-const docPath = path.join(repoRoot, "docs/BENCHMARK-RESULTS.md");
+const docPath = "docs/BENCHMARK-RESULTS.md";
 
 // --check: fail (don't write) if the committed doc has drifted from the contract
 // data, so CI catches a stale BENCHMARK-RESULTS.md. The markdown is a pure function
 // of the contracts (no timestamps), so this comparison is deterministic.
 if (process.argv.includes("--check")) {
-  const current = fs.existsSync(docPath) ? fs.readFileSync(docPath, "utf8") : "";
+  const current = readText(docPath, { optional: true });
   if (current !== markdown) {
     console.error("benchmark results doc is stale — run `pnpm run summary:benchmarks` and commit docs/BENCHMARK-RESULTS.md");
     process.exit(1);
   }
   console.log("benchmark results doc is up to date");
 } else {
-  fs.writeFileSync(docPath, markdown);
-  fs.mkdirSync(path.join(repoRoot, "dist"), { recursive: true });
-  fs.writeFileSync(path.join(repoRoot, "dist/benchmark-summary.md"), markdown);
+  writeText(docPath, markdown);
+  writeText("dist/benchmark-summary.md", markdown);
   console.log(`built docs/BENCHMARK-RESULTS.md (measured models: ${measuredModelIds.length || "none"})`);
 }

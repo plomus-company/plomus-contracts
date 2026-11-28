@@ -1,3 +1,4 @@
+import { isSemVer } from "./contract-version.mjs";
 import { readContract, readDoc } from "./group.mjs";
 import { unique } from "./read-json.mjs";
 import { BUSINESS_UNITS, placementErrors } from "./taxonomy.mjs";
@@ -45,7 +46,7 @@ assertUnique("documents", "documentId", documents.map((d) => d.documentId));
 for (const d of documents) {
   const scope = `document:${d.documentId ?? "(missing)"}`;
   requireString(scope, d.documentId, "documentId");
-  requireString(scope, d.version, "version");
+  if (!isSemVer(d.version)) fail(scope, "version must be a valid SemVer version.");
   requireString(scope, d.summary, "summary");
   requireString(scope, d.legalBasis, "legalBasis");
   inSet(scope, d.documentType, documentTypes, "documentType");
