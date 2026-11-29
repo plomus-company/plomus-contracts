@@ -94,6 +94,7 @@ for (const preset of presets) {
 
 // ---- B. fields bind to a known vocabulary or a primitive type ----
 const validValueTypes = new Set(["number", "string", "boolean", "date"]);
+assertUnique("fields", "(documentType,field)", fields.map((f) => JSON.stringify([f.documentType, f.field])));
 for (const field of fields) {
   const scope = `field:${field.documentType ?? "?"}.${field.field ?? "?"}`;
   requireString(scope, field.documentType, "documentType");

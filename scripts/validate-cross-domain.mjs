@@ -67,6 +67,23 @@ for (const pb of readContract("gameops-playbooks", "playbooks")) {
   }
 }
 
+// Existing references can resolve through deprecation until the rule is removed.
+const removedRules = new Set(readContract("commerce-review-rules", "reviewRules")
+  .filter((rule) => rule.status === "REMOVED")
+  .map((rule) => rule.ruleId));
+for (const workflow of readContract("commerce-workflows", "workflows")) {
+  for (const ruleId of workflow.enabledRuleIds ?? []) {
+    if (removedRules.has(ruleId)) fail(`workflow:${workflow.workflowId}`, `enables REMOVED rule: ${ruleId}`);
+  }
+}
+for (const domain of ["commerce", "distribution"]) {
+  for (const preset of readContract(`${domain}-presets`, "presets")) {
+    for (const ruleId of preset.enabledRules ?? []) {
+      if (removedRules.has(ruleId)) fail(`${domain}-preset:${preset.presetId}`, `enables REMOVED rule: ${ruleId}`);
+    }
+  }
+}
+
 if (failures.length) {
   console.error("cross-domain consistency validation failed");
   for (const failure of failures) console.error(`- [${failure.scope}] ${failure.message}`);

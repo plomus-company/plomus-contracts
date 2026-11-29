@@ -142,6 +142,9 @@ for (const result of results) {
 assertUnique("results", "(targetId,modelId,dataSource)", seenResultKeys);
 
 // ---- rollups ----
+assertUnique("rollups", "(domain,modelId,dataSource)", rollups.map((rollup) => (
+  JSON.stringify([rollup.domain, rollup.modelId, rollup.dataSource])
+)));
 for (const rollup of rollups) {
   const scope = `rollup:${rollup.domain ?? "?"}@${rollup.modelId ?? "?"}`;
   if (!targetDomains.includes(rollup.domain)) fail(scope, `Unknown domain: ${rollup.domain}`);

@@ -1,5 +1,5 @@
 import { readContract, readDoc } from "./group.mjs";
-import { readJson, writeJson } from "./read-json.mjs";
+import { writeJson, writeText } from "./read-json.mjs";
 
 const base = readDoc("commerce-base");
 const presets = readContract("commerce-presets", "presets");
@@ -101,8 +101,6 @@ const markdown = [
 
 writeJson("dist/contract-summary.json", summary);
 writeJson("dist/plomus-contract-summary.json", summary);
-await import("node:fs").then((fs) =>
-  fs.writeFileSync(new URL("../dist/contract-summary.md", import.meta.url), markdown),
-);
+writeText("dist/contract-summary.md", markdown);
 
 console.log("built dist/contract-summary.md");

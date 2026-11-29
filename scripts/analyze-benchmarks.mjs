@@ -1,7 +1,6 @@
-import fs from "node:fs";
-import path from "node:path";
+import { readExperimentRuns } from "./experiment-runs.mjs";
 import { readContract } from "./group.mjs";
-import { repoRoot } from "./read-json.mjs";
+import { writeText } from "./read-json.mjs";
 
 // Debugging & analysis over the raw experiment records under experiments/runs/.
 // Each record holds per-rep output text + timing (+ prompts/targetMeta), so this
@@ -11,16 +10,13 @@ import { repoRoot } from "./read-json.mjs";
 //   pnpm run analyze:benchmarks [-- --model <id>]
 // See docs/BENCHMARKS.md "디버깅·분석·개선 루프".
 
-const runsDir = path.join(repoRoot, "experiments/runs");
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i !== -1 ? process.argv[i + 1] : null; };
 const modelFilter = arg("model");
 
-const records = fs.existsSync(runsDir)
-  ? fs.readdirSync(runsDir).filter((f) => f.endsWith(".json"))
-      .map((f) => ({ file: f, ...JSON.parse(fs.readFileSync(path.join(runsDir, f), "utf8")) }))
-      .filter((r) => !modelFilter || r.modelId === modelFilter)
-      .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))
-  : [];
+const records = readExperimentRuns()
+  .map(({ record }) => record)
+  .filter((r) => !modelFilter || r.modelId === modelFilter)
+  .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
 
 const out = [];
 const line = (...s) => out.push(...s);
@@ -31,23 +27,27 @@ const round = (n, d = 1) => Number(Number(n).toFixed(d));
 
 // per-target stats derived from a record's raw runs[]
 function targetStats(rec) {
-  const byTarget = {};
-  for (const r of rec.runs ?? []) (byTarget[r.targetId] ??= []).push(r);
-  const stats = {};
-  for (const [tid, runs] of Object.entries(byTarget)) {
+  const byTarget = Map.groupBy(rec.runs ?? [], (run) => run.targetId);
+  const stats = new Map();
+  for (const [tid, runs] of byTarget) {
     const ok = runs.filter((r) => r.ok);
     const lat = (ok.length ? ok : runs).map((r) => r.inferMs ?? r.totalMs ?? r.wallMs ?? 0);
     const texts = ok.map((r) => (r.text ?? "").trim());
-    const counts = {}; let modal = 0;
-    for (const t of texts) { counts[t] = (counts[t] ?? 0) + 1; modal = Math.max(modal, counts[t]); }
+    const counts = new Map();
+    let modal = 0;
+    for (const text of texts) {
+      const count = (counts.get(text) ?? 0) + 1;
+      counts.set(text, count);
+      modal = Math.max(modal, count);
+    }
     const p50 = lat.length ? median(lat) : 0;
-    stats[tid] = {
+    stats.set(tid, {
       n: runs.length, ok: ok.length, fail: runs.length - ok.length,
       p50: round(p50), stddev: round(stddev(lat)),
       cv: p50 ? round((stddev(lat) / p50) * 100) : 0,
-      distinct: new Set(texts).size,
+      distinct: counts.size,
       consistency: texts.length ? round((modal / texts.length) * 100) : 0,
-    };
+    });
   }
   return stats;
 }
@@ -73,10 +73,10 @@ for (const r of records) {
 line("", "## Coverage (committed measured results)");
 const measuredRows = readContract("benchmarks-results", "results").filter((r) => r.dataSource === "measured");
 if (!measuredRows.length) line("- no measured results yet");
-const covModels = [...new Set(measuredRows.map((r) => r.modelId))].sort();
-for (const model of covModels) {
+const measuredByModel = Map.groupBy(measuredRows, (row) => row.modelId);
+for (const model of [...measuredByModel.keys()].sort()) {
   if (modelFilter && model !== modelFilter) continue;
-  const rows = measuredRows.filter((r) => r.modelId === model);
+  const rows = measuredByModel.get(model);
   const repro = rows.filter((r) => (r.sampleSize ?? 1) >= 2);
   const cov = rows.length ? round((repro.length / rows.length) * 100) : 0;
   const consVals = rows.map((r) => r.metrics?.output_consistency).filter((v) => typeof v === "number");
@@ -94,7 +94,7 @@ const repRecords = records.filter((r) => (r.reps ?? 1) >= 2);
 if (!repRecords.length) line("- no reps≥2 records — run with `--reps 3+` to measure consistency/stddev");
 for (const r of repRecords) {
   line("", `### ${r.startedAt} · ${r.modelId} · reps=${r.reps}`);
-  for (const [tid, s] of Object.entries(targetStats(r))) {
+  for (const [tid, s] of targetStats(r)) {
     const flags = [];
     if (s.consistency < 100) flags.push(`⚠ consistency ${s.consistency}% (${s.distinct} distinct)`);
     if (s.cv > 15) flags.push(`⚠ latency cv ${s.cv}%`);
@@ -104,20 +104,21 @@ for (const r of repRecords) {
 }
 
 line("", "## Regression (latest two runs per model, shared targets)");
-const byModel = {};
-for (const r of records) (byModel[r.modelId] ??= []).push(r);
-for (const [model, recs] of Object.entries(byModel)) {
+const byModel = Map.groupBy(records, (record) => record.modelId);
+for (const [model, recs] of byModel) {
   if (recs.length < 2) { line(`- ${model}: only ${recs.length} run — no comparison`); continue; }
   const [prev, cur] = recs.slice(-2);
-  const ps = targetStats(prev); const cs = targetStats(cur);
-  const shared = Object.keys(cs).filter((t) => ps[t]);
+  const prevStats = targetStats(prev);
+  const currentStats = targetStats(cur);
+  const shared = [...currentStats].filter(([target]) => prevStats.has(target));
   if (!shared.length) { line(`- ${model}: latest two runs share no targets`); continue; }
   line("", `### ${model}: ${prev.startedAt} → ${cur.startedAt}`);
-  for (const t of shared) {
-    const dPct = ps[t].p50 ? round(((cs[t].p50 - ps[t].p50) / ps[t].p50) * 100) : 0;
-    const dCons = round(cs[t].consistency - ps[t].consistency);
+  for (const [target, current] of shared) {
+    const previous = prevStats.get(target);
+    const dPct = previous.p50 ? round(((current.p50 - previous.p50) / previous.p50) * 100) : 0;
+    const dCons = round(current.consistency - previous.consistency);
     const flag = Math.abs(dPct) > 20 || dCons < -10 ? "  ⚠ regression" : "";
-    line(`- ${t}: p50 ${ps[t].p50}→${cs[t].p50}ms (${dPct >= 0 ? "+" : ""}${dPct}%) · consistency ${ps[t].consistency}→${cs[t].consistency}%${flag}`);
+    line(`- ${target}: p50 ${previous.p50}→${current.p50}ms (${dPct >= 0 ? "+" : ""}${dPct}%) · consistency ${previous.consistency}→${current.consistency}%${flag}`);
   }
 }
 
@@ -126,9 +127,9 @@ const latest = repRecords.slice(-1)[0];
 if (!latest) {
   line("- reps≥2 실행이 없어 재현성/안정성 분석 불가 — `--reps 3+`로 측정하세요");
 } else {
-  const st = targetStats(latest);
-  const lowCons = Object.entries(st).filter(([, s]) => s.consistency < 100).sort((a, b) => a[1].consistency - b[1].consistency);
-  const highCv = Object.entries(st).filter(([, s]) => s.cv > 15);
+  const stats = [...targetStats(latest)];
+  const lowCons = stats.filter(([, s]) => s.consistency < 100).sort((a, b) => a[1].consistency - b[1].consistency);
+  const highCv = stats.filter(([, s]) => s.cv > 15);
   if (lowCons.length) line(`- 재현성 낮음 → reps↑·프롬프트 제약 강화·temperature 확인: ${lowCons.map(([t, s]) => `${t}(${s.consistency}%)`).join(", ")}`);
   if (highCv.length) line(`- 지연 변동 큼 → 워밍업/부하·동시 상주 점검: ${highCv.map(([t, s]) => `${t}(cv ${s.cv}%)`).join(", ")}`);
   if (allFails.length) line(`- 실패 존재(${allFails.length}건) → 프롬프트/타임아웃/모델 가용성 점검`);
@@ -137,5 +138,4 @@ if (!latest) {
 
 const report = `${out.join("\n")}\n`;
 process.stdout.write(report);
-fs.mkdirSync(path.join(repoRoot, "dist"), { recursive: true });
-fs.writeFileSync(path.join(repoRoot, "dist/benchmark-analysis.md"), report);
+writeText("dist/benchmark-analysis.md", report);

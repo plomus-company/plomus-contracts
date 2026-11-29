@@ -88,6 +88,7 @@ for (const t of base.incidentSeverityThresholds ?? []) {
 }
 
 // ---- field bindings ----
+assertUnique("fields", "(documentType,field)", fields.map((f) => JSON.stringify([f.documentType, f.field])));
 for (const f of fields) {
   const scope = `field:${f.documentType ?? "?"}.${f.field ?? "?"}`;
   requireString(scope, f.documentType, "documentType");

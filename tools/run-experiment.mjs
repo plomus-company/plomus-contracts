@@ -1,5 +1,7 @@
 import { readContract, writeGroup } from "../scripts/group.mjs";
 import { writeJson } from "../scripts/read-json.mjs";
+import { experimentErrors, experimentSchema } from "../scripts/experiment-schema.mjs";
+import { compileSchema, schemaErrors } from "../scripts/schema-validation.mjs";
 import { providerFor, requireApiKey, buildRequest, parseResponse } from "./experiment-providers.mjs";
 
 // Experiment pipeline: run benchmark targets against a real model and merge
@@ -26,17 +28,33 @@ import { providerFor, requireApiKey, buildRequest, parseResponse } from "./exper
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
-  return i !== -1 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+  if (i === -1) return fallback;
+  const value = process.argv[i + 1];
+  if (value === undefined || value.startsWith("--")) throw new Error(`--${name} requires a value.`);
+  return value;
+}
+
+function integerArg(name, fallback, min) {
+  const raw = arg(name, String(fallback));
+  const value = Number(raw);
+  if (raw.trim() === "" || !Number.isSafeInteger(value) || value < min) {
+    throw new Error(`--${name} must be an integer >= ${min}.`);
+  }
+  return value;
 }
 
 const MODEL_ID = arg("model-id", "qwen3.6-27b");
 const OLLAMA_TAG = arg("ollama-tag", "qwen3.6-27b:latest");
 const BASE_URL = arg("base-url", process.env.OLLAMA_BASE_URL ?? "http://localhost:11434");
 const PROVIDER_ARG = arg("provider", "");
-const REPS = Number(arg("reps", "1"));
-const NUM_PREDICT = Number(arg("num-predict", "256"));
-const LIMIT = Number(arg("limit", "0"));
+const REPS = integerArg("reps", 1, 1);
+const NUM_PREDICT = integerArg("num-predict", 256, 1);
+const LIMIT = integerArg("limit", 0, 0);
 const TARGET_ARG = arg("targets", "");
+
+if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(MODEL_ID)) {
+  throw new Error("--model-id must be safe to use as a run filename component.");
+}
 
 // A representative spread across both domains used when no --targets is given.
 const DEFAULT_TARGETS = [
@@ -78,9 +96,11 @@ const agentById = new Map((readContract("gameops-agents", "agents")).map((a) => 
 const playbookById = new Map((readContract("gameops-playbooks", "playbooks")).map((p) => [p.playbookId, p]));
 const presetById = new Map((readContract("distribution-presets", "presets")).map((p) => [p.presetId, p]));
 
-let selectedIds = TARGET_ARG ? TARGET_ARG.split(",").map((s) => s.trim()) : DEFAULT_TARGETS;
-selectedIds = selectedIds.filter((id) => targetById.has(id));
-if (LIMIT > 0) selectedIds = allTargets.slice(0, LIMIT).map((t) => t.targetId);
+const requestedIds = TARGET_ARG ? TARGET_ARG.split(",").map((s) => s.trim()) : DEFAULT_TARGETS;
+const selectedIds = LIMIT > 0 ? allTargets.slice(0, LIMIT).map((t) => t.targetId) : requestedIds;
+if (new Set(selectedIds).size !== selectedIds.length || selectedIds.some((id) => !targetById.has(id))) {
+  throw new Error("Selected target IDs must be known and unique.");
+}
 if (selectedIds.length === 0) {
   console.error("No valid targets selected.");
   process.exit(1);
@@ -121,8 +141,7 @@ async function generate(prompt) {
   try {
     const res = await fetch(url, { method, headers, body: JSON.stringify(body), signal: controller.signal });
     if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      return { ok: false, error: `HTTP ${res.status}${detail ? ` ${detail.slice(0, 200)}` : ""}`, wallMs: Date.now() - started };
+      return { ok: false, error: `HTTP ${res.status}`, wallMs: Date.now() - started };
     }
     const json = await res.json();
     // text is captured to measure output_consistency across reps.
@@ -204,9 +223,13 @@ for (const targetId of selectedIds) {
     // reproducibility/regression: how often the successful reps produced the same
     // output (modal share), and how stable the latency is (stddev).
     const texts = ok.map((s) => (s.text ?? "").trim());
-    const counts = {};
+    const counts = new Map();
     let modal = 0;
-    for (const t of texts) { counts[t] = (counts[t] ?? 0) + 1; modal = Math.max(modal, counts[t]); }
+    for (const text of texts) {
+      const count = (counts.get(text) ?? 0) + 1;
+      counts.set(text, count);
+      modal = Math.max(modal, count);
+    }
     metrics.output_consistency = texts.length ? round((modal / texts.length) * 100) : 0;
     metrics.latency_stddev_ms = round(stddev(latencies));
   }
@@ -223,6 +246,11 @@ if (newResults.every((r) => r.metrics.success_rate === 0)) {
   process.exit(1);
 }
 
+runRecord.finishedAt = new Date().toISOString();
+const recordErrors = schemaErrors(compileSchema(experimentSchema), runRecord);
+if (!recordErrors.length) recordErrors.push(...experimentErrors(runRecord));
+if (recordErrors.length) throw new Error(`Invalid run record:\n- ${recordErrors.join("\n- ")}`);
+
 // ---- merge measured results (preserve illustrative + other measured) ----
 const ranTargets = new Set(selectedIds);
 const existingResults = readContract("benchmarks-results", "results");
@@ -230,7 +258,6 @@ const keptResults = existingResults.filter(
   (r) => !(r.dataSource === "measured" && r.modelId === MODEL_ID && ranTargets.has(r.targetId)),
 );
 const KIND_DOMAIN = { skill: "skills", workflow: "commerce", agent: "gameops", playbook: "gameops", preset: "distribution" };
-writeGroup("benchmarks-results", "results", [...keptResults, ...newResults], (r) => KIND_DOMAIN[String(r.targetId).split(":")[0]] ?? "other");
 
 // ---- recompute measured rollups for this model from ALL its measured results ----
 // Use the full merged measured set (not just this run's newResults): a partial
@@ -252,9 +279,9 @@ for (const domain of ranDomains) {
   }
   measuredRollups.push({ domain, modelId: MODEL_ID, dataSource: "measured", targetCount: rows.length, metrics });
 }
+writeGroup("benchmarks-results", "results", [...keptResults, ...newResults], (r) => KIND_DOMAIN[String(r.targetId).split(":")[0]] ?? "other");
 writeGroup("benchmarks-rollups", "rollups", [...keptRollups, ...measuredRollups], (r) => r.domain);
 
-runRecord.finishedAt = new Date().toISOString();
 const stamp = runRecord.startedAt.replace(/[:.]/g, "-");
 writeJson(`experiments/runs/${MODEL_ID}-${stamp}.json`, runRecord);
 

@@ -50,13 +50,16 @@ for (const r of rolesDoc.roles ?? []) {
   if (typeof r.rank !== "number" || !Number.isInteger(r.rank)) fail(scope, "rank must be an integer.");
 }
 if (diff(roles, rolesDoc.roles.map((r) => r.role)).length) fail("roles", "base.roles and roles.json disagree.");
-for (const cap of rolesDoc.approvalCapability ?? []) {
+const approvalCapabilities = requireArray("roles", rolesDoc.approvalCapability, "approvalCapability");
+const capabilityRisks = approvalCapabilities.map((cap) => cap.riskLevel);
+assertUnique("roles:approvalCapability", "riskLevel", capabilityRisks);
+for (const cap of approvalCapabilities) {
   const scope = `approvalCapability:${cap.riskLevel ?? "(missing)"}`;
   if (!riskSet.has(cap.riskLevel)) fail(scope, `Unknown riskLevel: ${cap.riskLevel}`);
   const unknown = requireArray(scope, cap.allowedRoles, "allowedRoles").filter((x) => !roleSet.has(x));
   if (unknown.length) fail(scope, `allowedRoles not in base.roles: ${unknown.join(", ")}`);
 }
-if (diff(riskLevels, (rolesDoc.approvalCapability ?? []).map((c) => c.riskLevel)).length) {
+if (diff(riskLevels, capabilityRisks).length) {
   fail("roles", "approvalCapability missing a riskLevel.");
 }
 
@@ -72,14 +75,17 @@ for (const p of approval.policies ?? []) {
   if (!(p.allowedChannels ?? []).length) fail(scope, "allowedChannels must not be empty.");
 }
 if (diff(approvalPolicies, approval.policies.map((p) => p.policy)).length) fail("approval", "base.approvalPolicies and approval.json disagree.");
-for (const rp of approval.riskPolicy ?? []) {
+const riskPolicies = requireArray("approval", approval.riskPolicy, "riskPolicy");
+const policyRisks = riskPolicies.map((rp) => rp.riskLevel);
+assertUnique("approval:riskPolicy", "riskLevel", policyRisks);
+for (const rp of riskPolicies) {
   const scope = `risk-policy:${rp.riskLevel ?? "(missing)"}`;
   if (!riskSet.has(rp.riskLevel)) fail(scope, `Unknown riskLevel: ${rp.riskLevel}`);
   if (typeof rp.requiresApproval !== "boolean") fail(scope, "requiresApproval must be a boolean.");
   if (rp.approvalPolicy !== null && !policySet.has(rp.approvalPolicy)) fail(scope, `Unknown approvalPolicy: ${rp.approvalPolicy}`);
   if (rp.requiresApproval && !rp.approvalPolicy) fail(scope, "requiresApproval=true needs an approvalPolicy.");
 }
-if (diff(riskLevels, (approval.riskPolicy ?? []).map((r) => r.riskLevel)).length) fail("approval", "riskPolicy missing a riskLevel.");
+if (diff(riskLevels, policyRisks).length) fail("approval", "riskPolicy missing a riskLevel.");
 
 // ---- execution lifecycle (state machine integrity) ----
 const execStateSet = new Set(executionStates);

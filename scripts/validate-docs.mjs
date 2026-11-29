@@ -1,7 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import { readContract, readDoc } from "./group.mjs";
-import { repoRoot } from "./read-json.mjs";
+import { readText } from "./read-json.mjs";
 
 // Markdown docs hardcode contract counts (README scale table, docs/contracts/*
 // section headers and tables, IMPLEMENTATION-SPEC). check:ci validates the JSON
@@ -154,9 +152,11 @@ const docChecks = {
 
 const failures = [];
 for (const [relPath, needles] of Object.entries(docChecks)) {
-  const file = path.join(repoRoot, relPath);
-  if (!fs.existsSync(file)) continue; // not part of this registry root (e.g. fixture)
-  const text = fs.readFileSync(file, "utf8");
+  const text = readText(relPath, { optional: true });
+  if (text === undefined) {
+    failures.push(`${relPath}: required documentation is missing.`);
+    continue;
+  }
   for (const needle of needles) {
     if (!text.includes(needle)) failures.push(`${relPath}: missing or stale count — expected to find "${needle}"`);
   }
